@@ -557,8 +557,10 @@ fn column_label_set(wb: &Workbook, src: &Source, col: usize, group: PivotDateGro
 ///
 /// Exact literal matches in `existing` always win (preserving locale-specific formats like
 /// `dd/mm/yyyy` and numeric-looking date formats like `yyyy`). Otherwise, only unambiguous
-/// representations are converted: strict ISO 8601 date/datetime/time strings, and (for
-/// date-formatted columns) finite serial numbers.
+/// representations are converted: strict ISO 8601 date/datetime/time strings, (for
+/// date-formatted columns) finite serial numbers, and a number whose formatted label is one of
+/// the column's: a file keeps a selection as the item's value (`1000`), not as the label its
+/// format shows (`1` under `#,##0,`).
 fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &str, existing: &HashSet<String>) -> String {
     if group != PivotDateGroup::None || existing.contains(&raw.to_ascii_lowercase()) {
         return raw.to_string();
@@ -580,6 +582,15 @@ fn resolve_filter_label(wb: &Workbook, raw: &str, group: PivotDateGroup, fmt: &s
         && datetime_from_serial(wb.date_system, n).is_some()
     {
         return item_label(wb, &Value::Number(n), group, fmt);
+    }
+    if !is_date
+        && let Ok(n) = trimmed.parse::<f64>()
+        && n.is_finite()
+    {
+        let label = item_label(wb, &Value::Number(n), group, fmt);
+        if existing.contains(&label.to_ascii_lowercase()) {
+            return label;
+        }
     }
     raw.to_string()
 }
@@ -799,11 +810,16 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
         let fmt = fmt_of(*c);
         let shown = match &f.selected {
             None => "(All)".to_string(),
-            Some(v) if v.len() == 1 => {
+            Some(v) => {
+                // Selections that resolve to one label show it: `1` and `1.2` are both `1` under `0`.
                 let existing = column_label_set(wb, src, *c, *group, &fmt);
-                v.first().map(|s| resolve_filter_label(wb, s, *group, &fmt, &existing)).unwrap_or_default()
+                let mut labels = v.iter().map(|s| resolve_filter_label(wb, s, *group, &fmt, &existing));
+                match labels.next() {
+                    Some(first) if labels.all(|l| l.eq_ignore_ascii_case(&first)) => first,
+                    Some(_) => "(Multiple Items)".to_string(),
+                    None => String::new(),
+                }
             }
-            Some(_) => "(Multiple Items)".to_string(),
         };
         g.set(r, 0, Value::text(name), CellKind::Filter, 0, None);
         g.set(r, 1, Value::text(shown), CellKind::Filter, 0, None);

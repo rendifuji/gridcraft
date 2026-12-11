@@ -2235,12 +2235,15 @@ fn date_page_filter_matches_formatted_dates_and_survives_xlsx_round_trip() {
     let gt = find_row(&sb, "Grand Total").unwrap();
     assert_eq!(val(&sb, &CellRef::new(gt, 5).a1()), Value::Number(250.0));
 
-    // Non-date formatted numeric filters keep their selection through `save_bytes` round-trip.
-    for (fmt, price, other, sel, expected) in [
-        ("$#,##0.00", json!(12), json!(25), "12", vec!["12"]),
-        ("0", json!(1), json!(1.2), "1", vec!["1", "1.2"]),
-        ("$#,##0.00", json!(12), json!("12"), "12", vec!["12"]),
-        ("#,##0,", json!(1000), json!(1), "1", vec!["1000"]),
+    // Non-date formatted numeric filters keep their selection through `save_bytes` round-trip,
+    // and a refresh of the reopened file keeps the rows and the caption: the file holds the
+    // item's value, the report shows the label its format gives.
+    for (fmt, price, other, sel, expected, caption, total) in [
+        ("$#,##0.00", json!(12), json!(25), "12", vec!["12"], "$12.00", 100.0),
+        ("$#,##0.00", json!(12), json!(25), "$12.00", vec!["12"], "$12.00", 100.0),
+        ("0", json!(1), json!(1.2), "1", vec!["1", "1.2"], "1", 300.0),
+        ("$#,##0.00", json!(12), json!("12"), "12", vec!["12"], "$12.00", 300.0),
+        ("#,##0,", json!(1000), json!(1), "1", vec!["1000"], "1", 100.0),
     ] {
         let mut sc = pivot_with_filter(
             json!([["Price", "Region", "Amount"], [price, "East", 100], [other, "West", 200], [50, "North", 400]]),
@@ -2252,6 +2255,7 @@ fn date_page_filter_matches_formatted_dates_and_survives_xlsx_round_trip() {
         sc.execute("pivot.filter", json!({"field": "Price", "selected": [sel]})).unwrap();
         let bytes = crate::io::save_bytes(&sc.doc().unwrap().wb, "num.xlsx").unwrap();
         let (reopened, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
-        assert_eq!(reopened.sheet(0).unwrap().pivots[0].filters[0].selected, Some(expected.into_iter().map(String::from).collect()));
+        assert_eq!(reopened.sheet(0).unwrap().pivots[0].filters[0].selected, Some(expected.into_iter().map(String::from).collect()), "{fmt} {sel}");
+        assert_filter_and_round_trip(&sc, caption, total);
     }
 }
